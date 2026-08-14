@@ -1,0 +1,1004 @@
+{
+  "name": "ContentRealLife Bot v2 - MVP Monetization",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query",
+          "pre_checkout_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "trigger-tg",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        400
+      ],
+      "webhookId": "contentreallife-webhook",
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_TELEGRAM_CRED_ID",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Router: разбор update, получение юзера из Supabase, определение action\nconst update = $input.first().json;\nconst SUPABASE_URL = $vars.SUPABASE_URL;\nconst SUPABASE_KEY = $vars.SUPABASE_KEY;\nconst ADMIN_IDS = [YOUR_TELEGRAM_ID]; // твой telegram_id\n\nlet chatId, userId, username, firstName, action, text, callbackData, preCheckoutId, payment;\nlet adminArgs = null;\n\nif (update.pre_checkout_query) {\n  action = 'pre_checkout';\n  preCheckoutId = update.pre_checkout_query.id;\n  userId = update.pre_checkout_query.from.id;\n  return [{ json: { action, pre_checkout_id: preCheckoutId, user_id: userId } }];\n}\n\nif (update.message && update.message.successful_payment) {\n  action = 'payment_success';\n  chatId = update.message.chat.id;\n  userId = update.message.from.id;\n  payment = update.message.successful_payment;\n} else if (update.message) {\n  chatId = update.message.chat.id;\n  userId = update.message.from.id;\n  username = update.message.from.username || null;\n  firstName = update.message.from.first_name || null;\n  text = update.message.text || '';\n\n  const isAdmin = ADMIN_IDS.includes(userId);\n\n  // --- Админ-команды (только для админа) ---\n  if (isAdmin && text === '/admin') {\n    action = 'admin_menu';\n  } else if (isAdmin && text === '/stats') {\n    action = 'admin_stats';\n  } else if (isAdmin && text.startsWith('/give_pro')) {\n    action = 'admin_give_pro';\n    adminArgs = text.replace('/give_pro', '').trim().split(/\\s+/); // [id, days]\n  } else if (isAdmin && text.startsWith('/find')) {\n    action = 'admin_find';\n    adminArgs = text.replace('/find', '').trim();\n  } else if (isAdmin && text.startsWith('/broadcast')) {\n    action = 'admin_broadcast';\n    adminArgs = text.replace('/broadcast', '').trim();\n  }\n  // --- Обычные команды ---\n  else if (text === '/start') action = 'start';\n  else if (text === '/pro' || text === '/premium') action = 'show_pro';\n  else if (text === '/help') action = 'help';\n  else if (text.startsWith('/')) action = 'unknown_command';\n  else if (text.length > 0) action = 'generate_idea';\n} else if (update.callback_query) {\n  chatId = update.callback_query.message.chat.id;\n  userId = update.callback_query.from.id;\n  callbackData = update.callback_query.data;\n\n  if (callbackData === 'buy_pro_week') action = 'buy_pro';\n  else if (callbackData === 'show_pro') action = 'show_pro';\n  else if (callbackData === 'gen_idea') action = 'generate_idea';\n  else action = 'unknown_callback';\n}\n\n// Получаем юзера из Supabase\nlet user = null;\ntry {\n  const res = await this.helpers.httpRequest({\n    method: 'GET',\n    url: SUPABASE_URL + '/rest/v1/users?telegram_id=eq.' + userId + '&select=*',\n    headers: {\n      'apikey': SUPABASE_KEY,\n      'Authorization': 'Bearer ' + SUPABASE_KEY\n    },\n    json: true\n  });\n  if (Array.isArray(res) && res.length > 0) user = res[0];\n} catch (e) {\n  // если не нашли — user остаётся null\n}\n\n// Сброс дневного счётчика если новый день\nconst today = new Date().toISOString().slice(0, 10);\nif (user && user.requests_reset_date !== today) {\n  user.requests_today = 0;\n  user.requests_reset_date = today;\n}\n\n// Определяем план\nconst now = new Date();\nconst isPro = user && user.pro_until && new Date(user.pro_until) > now;\nconst plan = isPro ? 'pro' : 'free';\n\n// Проверка лимита\nif (action === 'generate_idea' && plan === 'free' && user && user.requests_today >= 3) {\n  action = 'limit_reached';\n}\n\nreturn [{\n  json: {\n    action,\n    chat_id: chatId,\n    user_id: userId,\n    username,\n    first_name: firstName,\n    text,\n    callback_data: callbackData,\n    user,\n    plan,\n    payment,\n    admin_args: adminArgs\n  }\n}];\n"
+      },
+      "id": "router",
+      "name": "Router",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "1",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "start",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "start"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "2",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "generate_idea",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "generate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "3",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "limit_reached",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "limit"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "4",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "show_pro",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "show_pro"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "5",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "buy_pro",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "buy_pro"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "6",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "pre_checkout",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "pre_checkout"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "7",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "payment_success",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "payment_success"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "admin0",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "admin_menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "admin_menu"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "admin1",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "admin_stats",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "admin_stats"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "admin2",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "admin_give_pro",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "admin_give_pro"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "admin3",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "admin_find",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "admin_find"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "admin4",
+                    "leftValue": "={{$json.action}}",
+                    "rightValue": "admin_broadcast",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "admin_broadcast"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "switch",
+      "name": "Switch by Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        680,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Создаём юзера в Supabase (или обновляем если есть)\nconst d = $input.first().json;\nconst SUPABASE_URL = $vars.SUPABASE_URL;\nconst SUPABASE_KEY = $vars.SUPABASE_KEY;\n\ntry {\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: SUPABASE_URL + '/rest/v1/users',\n    headers: {\n      'apikey': SUPABASE_KEY,\n      'Authorization': 'Bearer ' + SUPABASE_KEY,\n      'Content-Type': 'application/json',\n      'Prefer': 'resolution=merge-duplicates,return=minimal'\n    },\n    body: {\n      telegram_id: d.user_id,\n      username: d.username,\n      first_name: d.first_name,\n      plan: 'free'\n    },\n    json: true\n  });\n} catch (e) {\n  // не критично для ответа юзеру\n}\n\nreturn [{ json: d }];"
+      },
+      "id": "create-user",
+      "name": "Create User",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "=Привет, {{ $json.first_name || 'друг' }}! 👋\n\nЯ <b>ContentRealLife</b> — помогаю генерировать идеи для контента, которые набирают просмотры.\n\n<b>Как пользоваться:</b>\n• Напиши свою нишу или тему — получишь идею\n• <b>Бесплатно:</b> 3 идеи в день\n• <b>Pro ($5/нед):</b> безлимит + хуки + сценарии + утренний дайджест с трендами\n\nНапиши тему, чтобы попробовать. Или /pro чтобы увидеть платный план."
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "tg-welcome",
+      "name": "Send Welcome",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Ниша или тема пользователя: {{$json.text}}\n\nСгенерируй ОДНУ свежую идею для контента (Reels/TikTok/Shorts). Формат строго:\n\n💡 <b>Идея:</b> [одно предложение, цепляющее]\n🎬 <b>Формат:</b> [Reel / TikTok / Short]\n🎯 <b>Зачем зайдёт:</b> [короткое объяснение в одну строку]\n\nБудь конкретным, без воды. Без вступлений и заключений. Используй HTML-теги <b></b>, не Markdown.",
+        "options": {
+          "systemMessage": "Ты опытный SMM-стратег. Генерируешь идеи для коротких видео, которые набирают просмотры. Пишешь по-русски, кратко, конкретно, без клише типа 'в современном мире'. Используешь HTML-форматирование (<b>текст</b>), не Markdown."
+        }
+      },
+      "id": "ai-agent",
+      "name": "AI Agent (Groq)",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        900,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Сохраняем идею + увеличиваем счётчик\nconst d = $('Router').first().json;\nconst aiResponse = $input.first().json.output || $input.first().json.text || '';\nconst SUPABASE_URL = $vars.SUPABASE_URL;\nconst SUPABASE_KEY = $vars.SUPABASE_KEY;\n\nconst newCount = (d.user && d.user.requests_today ? d.user.requests_today : 0) + 1;\nconst today = new Date().toISOString().slice(0, 10);\n\ntry {\n  // Обновляем счётчик\n  await this.helpers.httpRequest({\n    method: 'PATCH',\n    url: SUPABASE_URL + '/rest/v1/users?telegram_id=eq.' + d.user_id,\n    headers: {\n      'apikey': SUPABASE_KEY,\n      'Authorization': 'Bearer ' + SUPABASE_KEY,\n      'Content-Type': 'application/json',\n      'Prefer': 'return=minimal'\n    },\n    body: {\n      requests_today: newCount,\n      requests_reset_date: today,\n      updated_at: new Date().toISOString()\n    },\n    json: true\n  });\n\n  // Сохраняем идею\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: SUPABASE_URL + '/rest/v1/ideas',\n    headers: {\n      'apikey': SUPABASE_KEY,\n      'Authorization': 'Bearer ' + SUPABASE_KEY,\n      'Content-Type': 'application/json',\n      'Prefer': 'return=minimal'\n    },\n    body: {\n      user_id: d.user_id,\n      text: aiResponse,\n      type: 'idea',\n      status: 'idea'\n    },\n    json: true\n  });\n} catch (e) {\n  // не критично\n}\n\nconst leftToday = d.plan === 'pro' ? '∞' : Math.max(0, 3 - newCount);\nconst footer = d.plan === 'pro'\n  ? '\\n\\n<i>⭐ Pro — безлимит активен</i>'\n  : '\\n\\n<i>Осталось сегодня: ' + leftToday + '/3. /pro чтобы получить безлимит.</i>';\n\nreturn [{\n  json: {\n    chat_id: d.chat_id,\n    text: aiResponse + footer\n  }\n}];"
+      },
+      "id": "save-and-format",
+      "name": "Save Idea + Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.text }}"
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "tg-send-idea",
+      "name": "Send Idea",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1380,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "🛑 <b>На сегодня лимит идей исчерпан</b> (3/3)\n\nЛимит обнулится в 00:00.\n\n<b>А на Pro ($5/нед):</b>\n• Безлимит идей\n• 10 хуков на одну идею (Hook Lab)\n• Полные сценарии с таймингами\n• Утренний дайджест с трендами\n• Память истории идей\n\nХочешь попробовать?"
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            },
+            {
+              "name": "reply_markup",
+              "value": "={{ JSON.stringify({\"inline_keyboard\":[[{\"text\":\"⭐ Pro за 250 Stars (~$5/нед)\",\"callback_data\":\"buy_pro_week\"}],[{\"text\":\"Подробнее о Pro\",\"callback_data\":\"show_pro\"}]]}) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "tg-limit",
+      "name": "Send Limit Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        500
+      ],
+      "disabled": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "⭐ <b>ContentRealLife Pro</b>\n\n<b>Что входит:</b>\n• Безлимит идей (вместо 3/день)\n• 🎣 <b>Hook Lab</b> — 10 разных хуков на одну идею\n• 🎬 <b>Сценарии с таймингами</b> по секундам\n• 🔥 <b>Trend Radar</b> — свежие тренды каждое утро\n• 🧠 Память твоих идей и история\n• 🎤 Голосовой ввод\n\n<b>Стоимость:</b> 250 Stars в неделю (~$5)\n\nОплата через Telegram Stars, кнопка ниже."
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            },
+            {
+              "name": "reply_markup",
+              "value": "={{ JSON.stringify({\"inline_keyboard\":[[{\"text\":\"⭐ Оформить Pro — 250 Stars\",\"callback_data\":\"buy_pro_week\"}]]}) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "tg-show-pro",
+      "name": "Send Pro Info",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        650
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendInvoice",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"chat_id\": {{$json.chat_id}},\n  \"title\": \"ContentRealLife Pro — 1 неделя\",\n  \"description\": \"Безлимит идей + хуки + сценарии + утренний дайджест с трендами\",\n  \"payload\": \"pro_week_{{$json.user_id}}_{{$now.toMillis()}}\",\n  \"provider_token\": \"\",\n  \"currency\": \"XTR\",\n  \"prices\": [{\"label\": \"Pro — 1 неделя\", \"amount\": 250}]\n}",
+        "options": {}
+      },
+      "id": "tg-send-invoice",
+      "name": "Send Invoice (Stars)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/answerPreCheckoutQuery",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"pre_checkout_query_id\": \"{{$json.pre_checkout_id}}\",\n  \"ok\": true\n}",
+        "options": {}
+      },
+      "id": "tg-precheckout",
+      "name": "Answer PreCheckout",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        950
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Активация Pro в Supabase + запись платежа\nconst d = $input.first().json;\nconst SUPABASE_URL = $vars.SUPABASE_URL;\nconst SUPABASE_KEY = $vars.SUPABASE_KEY;\n\nconst proUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();\n\ntry {\n  // Активируем Pro\n  await this.helpers.httpRequest({\n    method: 'PATCH',\n    url: SUPABASE_URL + '/rest/v1/users?telegram_id=eq.' + d.user_id,\n    headers: {\n      'apikey': SUPABASE_KEY,\n      'Authorization': 'Bearer ' + SUPABASE_KEY,\n      'Content-Type': 'application/json',\n      'Prefer': 'return=minimal'\n    },\n    body: {\n      plan: 'pro',\n      pro_until: proUntil,\n      updated_at: new Date().toISOString()\n    },\n    json: true\n  });\n\n  // Записываем платёж\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: SUPABASE_URL + '/rest/v1/payments',\n    headers: {\n      'apikey': SUPABASE_KEY,\n      'Authorization': 'Bearer ' + SUPABASE_KEY,\n      'Content-Type': 'application/json',\n      'Prefer': 'return=minimal'\n    },\n    body: {\n      user_id: d.user_id,\n      provider: 'stars',\n      amount: (d.payment && d.payment.total_amount) ? d.payment.total_amount : 250,\n      currency: (d.payment && d.payment.currency) ? d.payment.currency : 'XTR',\n      period: 'week',\n      status: 'paid',\n      telegram_payment_charge_id: (d.payment && d.payment.telegram_payment_charge_id) ? d.payment.telegram_payment_charge_id : null\n    },\n    json: true\n  });\n} catch (e) {\n  // не критично\n}\n\nreturn [{ json: { chat_id: d.chat_id, pro_until: proUntil } }];"
+      },
+      "id": "activate-pro",
+      "name": "Activate Pro",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "=🎉 <b>Pro активирован!</b>\n\nПодписка действует до: {{ $json.pro_until.slice(0,10) }}\n\nТеперь у тебя:\n• Безлимит идей\n• Hook Lab — нажми кнопку «Хуки» после идеи\n• Полные сценарии — кнопка «Сценарий»\n\nНапиши тему — и попробуй прямо сейчас."
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "tg-payment-ok",
+      "name": "Send Payment Confirmation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "🛠 <b>Админ-панель</b>\n\n<b>Команды:</b>\n/stats — статистика бота\n/give_pro [id] [дней] — выдать Pro\n/find [id] — карточка юзера\n/broadcast [текст] — рассылка всем\n\nПример: <code>/give_pro YOUR_TELEGRAM_ID 7</code>"
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "admin-menu",
+      "name": "Admin Menu",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        1300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Router').first().json;\nconst SUPABASE_URL = $vars.SUPABASE_URL;\nconst SUPABASE_KEY = $vars.SUPABASE_KEY;\nconst H = { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY };\n\nlet total = 0, pro = 0, revenue = 0;\ntry {\n  // всего юзеров (Prefer count)\n  const allUsers = await this.helpers.httpRequest({\n    method: 'GET', url: SUPABASE_URL + '/rest/v1/users?select=telegram_id,plan,pro_until', headers: H, json: true\n  });\n  total = Array.isArray(allUsers) ? allUsers.length : 0;\n  const now = new Date();\n  pro = allUsers.filter(u => u.pro_until && new Date(u.pro_until) > now).length;\n\n  // платежи\n  const pays = await this.helpers.httpRequest({\n    method: 'GET', url: SUPABASE_URL + '/rest/v1/payments?status=eq.paid&select=amount', headers: H, json: true\n  });\n  revenue = Array.isArray(pays) ? pays.reduce((s,p)=>s+(p.amount||0),0) : 0;\n} catch(e) {}\n\nconst text = '📊 <b>Статистика</b>\\n\\n' +\n  '👥 Всего юзеров: <b>' + total + '</b>\\n' +\n  '⭐ Pro активных: <b>' + pro + '</b>\\n' +\n  '💰 Получено Stars: <b>' + revenue + '</b> (~$' + (revenue/50).toFixed(1) + ')';\n\nreturn [{ json: { chat_id: d.chat_id, stats_text: text } }];"
+      },
+      "id": "admin-stats",
+      "name": "Admin Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        1450
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.stats_text }}"
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "admin-stats-send",
+      "name": "Send Stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        1450
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Router').first().json;\nconst SUPABASE_URL = $vars.SUPABASE_URL;\nconst SUPABASE_KEY = $vars.SUPABASE_KEY;\nconst H = { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY, 'Content-Type':'application/json', 'Prefer':'return=minimal' };\n\nconst args = d.admin_args || [];\nconst targetId = args[0];\nconst days = parseInt(args[1]) || 7;\n\nlet resultText;\nif (!targetId) {\n  resultText = '⚠️ Формат: /give_pro [id] [дней]\\nПример: /give_pro YOUR_TELEGRAM_ID 7';\n} else {\n  const proUntil = new Date(Date.now() + days*24*60*60*1000).toISOString();\n  try {\n    await this.helpers.httpRequest({\n      method: 'PATCH',\n      url: SUPABASE_URL + '/rest/v1/users?telegram_id=eq.' + targetId,\n      headers: H,\n      body: { plan: 'pro', pro_until: proUntil, updated_at: new Date().toISOString() },\n      json: true\n    });\n    resultText = '✅ Pro выдан юзеру <code>' + targetId + '</code> на ' + days + ' дней (до ' + proUntil.slice(0,10) + ')';\n  } catch(e) {\n    resultText = '❌ Ошибка: ' + e.message;\n  }\n}\nreturn [{ json: { chat_id: d.chat_id, result_text: resultText } }];"
+      },
+      "id": "admin-give-pro",
+      "name": "Admin Give Pro",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.result_text }}"
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "give-pro-send",
+      "name": "Send GivePro Result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Router').first().json;\nconst SUPABASE_URL = $vars.SUPABASE_URL;\nconst SUPABASE_KEY = $vars.SUPABASE_KEY;\nconst H = { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY };\n\nconst targetId = d.admin_args;\nlet text;\nif (!targetId) {\n  text = '⚠️ Формат: /find [id]';\n} else {\n  try {\n    const res = await this.helpers.httpRequest({\n      method: 'GET', url: SUPABASE_URL + '/rest/v1/users?telegram_id=eq.' + targetId + '&select=*', headers: H, json: true\n    });\n    if (Array.isArray(res) && res.length > 0) {\n      const u = res[0];\n      const now = new Date();\n      const isPro = u.pro_until && new Date(u.pro_until) > now;\n      text = '👤 <b>Юзер ' + targetId + '</b>\\n\\n' +\n        'Username: @' + (u.username || '—') + '\\n' +\n        'Имя: ' + (u.first_name || '—') + '\\n' +\n        'План: <b>' + (isPro ? 'PRO до ' + u.pro_until.slice(0,10) : 'Free') + '</b>\\n' +\n        'Идей сегодня: ' + (u.requests_today || 0) + '\\n' +\n        'Ниша: ' + (u.niche || '—') + '\\n' +\n        'Регистрация: ' + (u.created_at ? u.created_at.slice(0,10) : '—');\n    } else {\n      text = '❌ Юзер ' + targetId + ' не найден';\n    }\n  } catch(e) { text = '❌ Ошибка: ' + e.message; }\n}\nreturn [{ json: { chat_id: d.chat_id, find_text: text } }];"
+      },
+      "id": "admin-find",
+      "name": "Admin Find",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        1750
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.find_text }}"
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "find-send",
+      "name": "Send Find Result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        1750
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Router').first().json;\nconst SUPABASE_URL = $vars.SUPABASE_URL;\nconst SUPABASE_KEY = $vars.SUPABASE_KEY;\nconst TG_TOKEN = $vars.TG_BOT_TOKEN;\nconst H = { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY };\n\nconst msg = d.admin_args;\nlet resultText;\n\nif (!msg || msg.length === 0) {\n  resultText = '⚠️ Формат: /broadcast [текст сообщения]';\n  return [{ json: { chat_id: d.chat_id, broadcast_result: resultText } }];\n}\n\nlet sent = 0, failed = 0;\ntry {\n  const users = await this.helpers.httpRequest({\n    method: 'GET', url: SUPABASE_URL + '/rest/v1/users?select=telegram_id', headers: H, json: true\n  });\n  for (const u of users) {\n    try {\n      await this.helpers.httpRequest({\n        method: 'POST',\n        url: 'https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage',\n        body: { chat_id: u.telegram_id, text: msg, parse_mode: 'HTML' },\n        json: true\n      });\n      sent++;\n      await new Promise(r => setTimeout(r, 40)); // защита от флуд-лимита TG\n    } catch(e) { failed++; }\n  }\n  resultText = '📢 Рассылка завершена\\n\\n✅ Доставлено: ' + sent + '\\n❌ Ошибок: ' + failed;\n} catch(e) {\n  resultText = '❌ Ошибка рассылки: ' + e.message;\n}\nreturn [{ json: { chat_id: d.chat_id, broadcast_result: resultText } }];"
+      },
+      "id": "admin-broadcast",
+      "name": "Admin Broadcast",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        1900
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$vars.TG_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $json.chat_id }}"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.broadcast_result }}"
+            },
+            {
+              "name": "parse_mode",
+              "value": "HTML"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "broadcast-send",
+      "name": "Send Broadcast Result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        1900
+      ]
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Router": {
+      "main": [
+        [
+          {
+            "node": "Switch by Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch by Action": {
+      "main": [
+        [
+          {
+            "node": "Create User",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent (Groq)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Limit Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Pro Info",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Invoice (Stars)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer PreCheckout",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Activate Pro",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Admin Menu",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Admin Stats",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Admin Give Pro",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Admin Find",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Admin Broadcast",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create User": {
+      "main": [
+        [
+          {
+            "node": "Send Welcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent (Groq)": {
+      "main": [
+        [
+          {
+            "node": "Save Idea + Format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Idea + Format": {
+      "main": [
+        [
+          {
+            "node": "Send Idea",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Activate Pro": {
+      "main": [
+        [
+          {
+            "node": "Send Payment Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Admin Stats": {
+      "main": [
+        [
+          {
+            "node": "Send Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Admin Give Pro": {
+      "main": [
+        [
+          {
+            "node": "Send GivePro Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Admin Find": {
+      "main": [
+        [
+          {
+            "node": "Send Find Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Admin Broadcast": {
+      "main": [
+        [
+          {
+            "node": "Send Broadcast Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}
